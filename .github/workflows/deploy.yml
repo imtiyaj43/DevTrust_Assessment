@@ -81,7 +81,9 @@ jobs:
       - name: Health Check
         run: |
           for i in {1..10}; do
-            if curl -fsS http://127.0.0.1/health; then
+            if curl -fsS \
+        --resolve 18.237.68.145.sslip.io:80:127.0.0.1 \
+        http://18.237.68.145.sslip.io/health; then
               echo "Deployment successful!"
               exit 0
             fi
