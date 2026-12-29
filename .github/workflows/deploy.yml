@@ -1,5 +1,4 @@
-
-name: Node.js EC2 Deployment
+name: Node.js EC2 Self-Hosted Deployment
 
 on:
   push:
@@ -8,15 +7,28 @@ on:
 
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: nodejs-app-deployment
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Build and Deploy
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64]
+
+    defaults:
+      run:
+        working-directory: /var/www/html/nodejs-app
 
     steps:
-      # 1. Checkout repository
+      # 1. Checkout application code
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          path: source
 
       # 2. Setup Node.js
       - name: Setup Node.js
@@ -24,68 +36,53 @@ jobs:
         with:
           node-version: '20'
           cache: npm
+          cache-dependency-path: source/package-lock.json
 
       # 3. Install dependencies
       - name: Install Dependencies
+        working-directory: source
         run: npm ci
 
       # 4. Validate application
       - name: Run Tests
+        working-directory: source
         run: npm test
 
-      # 5. Configure SSH
-      - name: Configure SSH
+
+      # 5. Deploy application to EC2 directory
+      - name: Deploy Application
         env:
-          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          APP_DIR: /var/www/html/nodejs-app
         run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-
-          printf '%s\n' "$SSH_KNOWN_HOSTS" >> ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-
-      # 6. Deploy application to EC2
-      - name: Deploy to EC2
-        env:
-          HOST: ${{ secrets.EC2_HOST }}
-          USER: ${{ secrets.EC2_USER }}
-          APP_DIR: ${{ secrets.APP_DIR }}
-        run: |
-          rsync -az \
+          rsync -av \
             --exclude='.git/' \
             --exclude='node_modules/' \
             --exclude='.env' \
             --exclude='.env.*' \
-            -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
-            ./ "$USER@$HOST:$APP_DIR/"
+            "$GITHUB_WORKSPACE/source/" "$APP_DIR/"
 
-      # 7. Install production dependencies and restart PM2
-      - name: Restart Application
-        env:
-          HOST: ${{ secrets.EC2_HOST }}
-          USER: ${{ secrets.EC2_USER }}
-          APP_DIR: ${{ secrets.APP_DIR }}
+      # 6. Install production dependencies
+      - name: Install Production Dependencies
         run: |
-          ssh -i ~/.ssh/deploy_key \
-            -o StrictHostKeyChecking=yes \
-            "$USER@$HOST" \
-            "cd '$APP_DIR' && \
-             npm ci --omit=dev && \
-             (pm2 restart nodejs-app --update-env || pm2 start app.js --name nodejs-app) && \
-             pm2 save"
+          cd /var/www/html/nodejs-app
+          npm ci --omit=dev
 
-      # 8. Verify deployment
-      - name: Verify Application
-        env:
-          HOST: ${{ secrets.EC2_HOST }}
+      # 7. Restart application using PM2
+      - name: Restart Application
+        run: |
+          cd /var/www/html/nodejs-app
+
+          pm2 restart nodejs-app --update-env || \
+          pm2 start app.js --name nodejs-app
+
+          pm2 save
+
+      # 8. Verify application
+      - name: Health Check
         run: |
           for i in {1..10}; do
-            if curl -fsS "http://$HOST/health"; then
-              echo "Application deployment successful!"
+            if curl -fsS http://127.0.0.1/health; then
+              echo "Deployment successful!"
               exit 0
             fi
 
@@ -93,5 +90,5 @@ jobs:
             sleep 5
           done
 
-          echo "Application health check failed!"
+          echo "Health check failed!"
           exit 1
